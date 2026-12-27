@@ -29,7 +29,7 @@ workflows:
                   UILaunchScreen: {}
                   UIRequiresFullScreen: true
                   UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-                  NSLocalNetworkUsageDescription: Sends controller input to your PC.
+                  NSBluetoothAlwaysUsageDescription: Connects to your PC as a game controller.
                   ITSAppUsesNonExemptEncryption: false
               settings:
                 base:
@@ -39,120 +39,79 @@ workflows:
                   TARGETED_DEVICE_FAMILY: "1,2"
           EOF
           cat > Sources/ContentView.swift <<'EOF'
-          import UIKit
           import SwiftUI
+          import UIKit
 
           struct ContentView: View {
               @StateObject private var pad = Pad()
               @AppStorage("style") private var style = Style.xbox
-              @AppStorage("host") private var host = ""
               @State private var items: [PadItem] = []
               @State private var held: [String: CGPoint] = [:]
               @State private var editing = false
               @State private var panelBottom = true
               @State private var selected = "A"
               @State private var origin: CGPoint?
+              @State private var screen = CGSize.zero
+
+              var accent: Color { Color(hex: style == .xbox ? "#22C55E" : "#3B82F6") }
 
               var body: some View {
                   GeometryReader { geo in
                       ZStack {
                           Color.clear
                           ForEach(items.filter { editing || !$0.hidden }) { item in
-                              itemView(item)
+                              KeyView(item: item, style: style, knob: held[item.id])
+                                  .scaleEffect(held[item.id] != nil && !item.isStick ? 0.93 : 1)
+                                  .opacity(item.hidden ? 0.2 : item.opacity)
+                                  .overlay {
+                                      if editing && selected == item.id {
+                                          RoundedRectangle(cornerRadius: 8)
+                                              .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                                      }
+                                  }
                                   .gesture(drag(item, geo.size))
                                   .position(x: item.x * geo.size.width, y: item.y * geo.size.height)
                           }
                       }
                       .coordinateSpace(name: "hud")
+                      .onAppear { load(geo.size) }
+                      .onChange(of: geo.size) { load($0) }
                   }
                   .background(backdrop.ignoresSafeArea())
                   .overlay(alignment: editing && panelBottom ? .bottom : .top) {
                       if editing { editor.tint(accent) } else { header }
                   }
-                  .onAppear {
-                      items = style.load()
-                      pad.connect(host)
-                      UIApplication.shared.isIdleTimerDisabled = true
-                  }
+                  .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
                   .preferredColorScheme(.dark)
               }
 
-              var accent: Color { Color(hex: style == .xbox ? "#22C55E" : "#3B82F6") }
+              func load(_ size: CGSize) {
+                  screen = size
+                  items = style.load(size)
+              }
 
               var backdrop: some View {
-                  ZStack {
-                      LinearGradient(colors: [Color(hex: "#0B1020"), Color(hex: "#05060A")], startPoint: .top, endPoint: .bottom)
-                      RadialGradient(colors: [accent.opacity(0.22), .clear], center: .bottomLeading, startRadius: 0, endRadius: 420)
-                      RadialGradient(colors: [accent.opacity(0.18), .clear], center: .topTrailing, startRadius: 0, endRadius: 420)
+                  let colors: [Color] = style == .xbox ? [Color(hex: "#17191D"), Color(hex: "#070808")]
+                                                       : [Color(hex: "#0D1633"), Color(hex: "#03050E")]
+                  let center: UnitPoint = style == .xbox ? .top : .bottom
+                  return ZStack {
+                      LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+                      RadialGradient(colors: [accent.opacity(0.2), .clear], center: center, startRadius: 0, endRadius: 500)
                   }
               }
 
               var header: some View {
                   HStack(spacing: 8) {
-                      Image("Logo").resizable().frame(width: 26, height: 26)
-                          .clipShape(RoundedRectangle(cornerRadius: 7))
-                      Text("GamePad HUD").font(.system(size: 13, weight: .heavy, design: .rounded))
+                      Image("Logo").resizable().frame(width: 24, height: 24)
+                          .clipShape(RoundedRectangle(cornerRadius: 6))
+                      Circle().fill(pad.status == "PC connected" ? Color.green : Color.orange).frame(width: 8, height: 8)
+                      Text(pad.status).font(.caption.bold())
                       Button { pad.releaseAll(); held = [:]; editing = true } label: {
                           Image(systemName: "slider.horizontal.3").padding(4)
                       }
                   }
-                  .foregroundColor(.white)
                   .padding(.horizontal, 12).padding(.vertical, 4)
                   .background(.ultraThinMaterial, in: Capsule())
-                  .overlay(Capsule().stroke(accent.opacity(0.6), lineWidth: 1))
-              }
-
-              @ViewBuilder func itemView(_ item: PadItem) -> some View {
-                  let s = CGFloat(item.scale)
-                  let color = Color(hex: item.color)
-                  let down = held[item.id] != nil
-                  Group {
-                      if item.isStick {
-                          let k = held[item.id] ?? .zero
-                          ZStack {
-                              Circle().fill(RadialGradient(colors: [Color.black.opacity(0.6), color.opacity(0.2)],
-                                                           center: .center, startRadius: 10 * s, endRadius: 65 * s))
-                              Circle().stroke(color.opacity(0.7), lineWidth: 2)
-                              Circle()
-                                  .fill(LinearGradient(colors: [color, color.opacity(0.45)],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing))
-                                  .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1).padding(7 * s))
-                                  .frame(width: 62 * s, height: 62 * s)
-                                  .shadow(color: .black.opacity(0.6), radius: 6, y: 4)
-                                  .offset(x: k.x * 35 * s, y: k.y * 35 * s)
-                          }
-                          .frame(width: 130 * s, height: 130 * s)
-                          .contentShape(Circle())
-                      } else {
-                          let arrow = ["UP", "DOWN", "LEFT", "RIGHT"].contains(item.id)
-                          let flat = arrow || item.isPill
-                          let w: CGFloat = item.isPill ? 82 : (arrow ? 46 : 58)
-                          let h: CGFloat = item.isPill ? 40 : w
-                          let radius: CGFloat = flat ? 13 : w / 2
-                          let shape = RoundedRectangle(cornerRadius: radius * s, style: .continuous)
-                          let fill: [Color] = down ? [color, color.opacity(0.7)]
-                                                   : [Color.white.opacity(0.14), Color.black.opacity(0.45)]
-                          let ink: Color = (down || flat) ? .white : color
-                          let fontSize: CGFloat = item.isPill ? 13 : (arrow ? 18 : 24)
-                          Text(style.label(item.id))
-                              .font(.system(size: fontSize * s, weight: .heavy, design: .rounded))
-                              .foregroundColor(ink)
-                              .frame(width: w * s, height: h * s)
-                              .background(shape.fill(LinearGradient(colors: fill, startPoint: .top, endPoint: .bottom)))
-                              .overlay(shape.stroke(color.opacity(0.85), lineWidth: 2))
-                              .shadow(color: color.opacity(down ? 0.9 : 0.3), radius: down ? 14 : 5)
-                              .scaleEffect(down ? 0.92 : 1)
-                              .contentShape(shape)
-                      }
-                  }
-                  .opacity(item.hidden ? 0.2 : item.opacity)
-                  .overlay {
-                      if editing && selected == item.id {
-                          RoundedRectangle(cornerRadius: 10)
-                              .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                              .padding(-5)
-                      }
-                  }
               }
 
               func drag(_ item: PadItem, _ size: CGSize) -> some Gesture {
@@ -191,40 +150,39 @@ workflows:
               }
 
               var editor: some View {
-                  VStack(spacing: 6) {
+                  VStack(spacing: 8) {
                       HStack {
                           Picker("Style", selection: Binding(
                               get: { style },
-                              set: { new in style.save(items); style = new; items = new.load() })) {
+                              set: { new in style.save(items); style = new; items = new.load(screen); selected = "A" })) {
                               ForEach(Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                           }
                           .pickerStyle(.segmented)
                           Button("⇅") { panelBottom.toggle() }
-                          Button("Reset") { items = style.defaults; style.save(items) }
-                          Button("Done") { style.save(items); pad.connect(host); editing = false }
+                          Button("Reset") { items = style.defaults(screen); style.save(items) }
+                          Button("Done") { style.save(items); editing = false }
                               .buttonStyle(.borderedProminent)
                       }
-                      TextField("PC IP (192.168.x.x)", text: $host)
-                          .textFieldStyle(.roundedBorder)
-                          .keyboardType(.numbersAndPunctuation)
-                      if let i = items.firstIndex(where: { $0.id == selected }) {
-                          HStack {
-                              Text(style.label(selected)).bold()
-                              ColorPicker("Color", selection: Binding(
-                                  get: { Color(hex: items[i].color) },
-                                  set: { items[i].color = $0.hex }), supportsOpacity: false).labelsHidden()
-                              Text("Size")
-                              Slider(value: $items[i].scale, in: 0.5...2)
-                              Text("Alpha")
-                              Slider(value: $items[i].opacity, in: 0.2...1)
-                              Toggle("Hide", isOn: $items[i].hidden).fixedSize()
-                          }
-                          .font(.caption)
-                      }
+                      if let i = items.firstIndex(where: { $0.id == selected }) { inspector(i) }
                   }
                   .padding(8)
                   .frame(maxWidth: 520)
                   .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+              }
+
+              func inspector(_ i: Int) -> some View {
+                  HStack {
+                      Text(selected).bold()
+                      ColorPicker("Color", selection: Binding(
+                          get: { Color(hex: items[i].color) },
+                          set: { items[i].color = $0.hex }), supportsOpacity: false).labelsHidden()
+                      Text("Size")
+                      Slider(value: $items[i].scale, in: 0.5...2.5)
+                      Text("Alpha")
+                      Slider(value: $items[i].opacity, in: 0.2...1)
+                      Toggle("Hide", isOn: $items[i].hidden).fixedSize()
+                  }
+                  .font(.caption)
               }
           }
           EOF
@@ -236,6 +194,140 @@ workflows:
               var body: some Scene { WindowGroup { ContentView() } }
           }
           EOF
+          cat > Sources/KeyView.swift <<'EOF'
+          import SwiftUI
+
+          struct ArrowKey: Shape {
+              let angle: Double
+              func path(in r: CGRect) -> Path {
+                  var p = Path()
+                  let inset = r.width * 0.14
+                  p.move(to: CGPoint(x: r.minX + inset, y: r.minY))
+                  p.addLine(to: CGPoint(x: r.maxX - inset, y: r.minY))
+                  p.addLine(to: CGPoint(x: r.maxX - inset, y: r.midY + r.height * 0.1))
+                  p.addLine(to: CGPoint(x: r.midX, y: r.maxY))
+                  p.addLine(to: CGPoint(x: r.minX + inset, y: r.midY + r.height * 0.1))
+                  p.closeSubpath()
+                  let t = CGAffineTransform(translationX: r.midX, y: r.midY)
+                      .rotated(by: CGFloat(angle * Double.pi / 180))
+                      .translatedBy(x: -r.midX, y: -r.midY)
+                  return p.applying(t)
+              }
+          }
+
+          struct KeyView: View {
+              let item: PadItem
+              let style: Style
+              let knob: CGPoint?
+
+              var s: CGFloat { CGFloat(item.scale) }
+              var color: Color { Color(hex: item.color) }
+              var down: Bool { knob != nil }
+              var xbox: Bool { style == .xbox }
+
+              var body: some View {
+                  if item.isStick {
+                      stick
+                  } else {
+                      switch item.id {
+                      case "A", "B", "X", "Y": face
+                      case "UP", "DOWN", "LEFT", "RIGHT": arrow
+                      case "TOUCH": touchpad
+                      default: other
+                      }
+                  }
+              }
+
+              func plate<S: Shape>(_ shape: S, _ w: CGFloat, _ h: CGFloat) -> some View {
+                  let top: Color = down ? color.opacity(0.85) : Color(hex: xbox ? "#3A3D45" : "#27324F")
+                  let bottom: Color = down ? color.opacity(0.55) : Color(hex: xbox ? "#15161A" : "#0C1122")
+                  let glow: Color = down ? color : Color.black.opacity(0.6)
+                  return shape
+                      .fill(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom))
+                      .overlay(shape.stroke(Color.white.opacity(0.16), lineWidth: 1))
+                      .frame(width: w * s, height: h * s)
+                      .shadow(color: glow, radius: down ? 12 : 4, y: down ? 0 : 3)
+              }
+
+              var face: some View {
+                  let symbols = ["A": "xmark", "B": "circle", "X": "square", "Y": "triangle"]
+                  return ZStack {
+                      plate(Circle(), 56, 56)
+                      if xbox {
+                          Text(item.id).font(.system(size: 27 * s, weight: .heavy, design: .rounded))
+                      } else {
+                          Image(systemName: symbols[item.id] ?? "circle").font(.system(size: 25 * s, weight: .medium))
+                      }
+                  }
+                  .foregroundColor(down ? .white : color)
+                  .contentShape(Circle())
+              }
+
+              var arrow: some View {
+                  let angles: [String: Double] = ["UP": 0, "RIGHT": 90, "DOWN": 180, "LEFT": 270]
+                  return ZStack {
+                      if xbox {
+                          plate(RoundedRectangle(cornerRadius: 9 * s), 44, 44)
+                      } else {
+                          plate(ArrowKey(angle: angles[item.id] ?? 0), 46, 46)
+                      }
+                      Image(systemName: "arrowtriangle.\(item.id.lowercased()).fill").font(.system(size: 13 * s))
+                  }
+                  .foregroundColor(down ? .white : color)
+                  .contentShape(Rectangle())
+              }
+
+              var touchpad: some View {
+                  let shape = RoundedRectangle(cornerRadius: 16 * s)
+                  return plate(shape, 200, 86)
+                      .overlay(shape.stroke(color.opacity(0.8), lineWidth: 2))
+                      .contentShape(shape)
+              }
+
+              var other: some View {
+                  let shoulder = ["LB", "RB", "LT", "RT"].contains(item.id)
+                  let guide = item.id == "GUIDE"
+                  let w: CGFloat = shoulder ? 96 : (guide ? (xbox ? 56 : 42) : (xbox ? 40 : 70))
+                  let h: CGFloat = shoulder ? 40 : (guide ? w : (xbox ? 40 : 28))
+                  let radius: CGFloat = shoulder ? (xbox ? 20 : 9) : h / 2
+                  let size: CGFloat = shoulder ? 16 : (guide ? 15 : 11)
+                  let names = ["LB": "L1", "RB": "R1", "LT": "L2", "RT": "R2", "BACK": "SHARE", "START": "OPTIONS", "GUIDE": "PS"]
+                  let icon = guide ? "house.fill" : (item.id == "BACK" ? "square.on.square" : "line.3.horizontal")
+                  let shape = RoundedRectangle(cornerRadius: radius * s)
+                  return ZStack {
+                      plate(shape, w, h)
+                      if !xbox {
+                          Text(names[item.id] ?? item.id).font(.system(size: size * s, weight: .bold))
+                      } else if shoulder {
+                          Text(item.id).font(.system(size: 17 * s, weight: .bold, design: .rounded))
+                      } else {
+                          Image(systemName: icon).font(.system(size: (guide ? 22 : 15) * s, weight: .bold))
+                      }
+                  }
+                  .foregroundColor(down ? .white : color)
+                  .contentShape(shape)
+              }
+
+              var stick: some View {
+                  let k = knob ?? .zero
+                  let dash: [CGFloat] = xbox ? [3, 4] : []
+                  let ring: CGFloat = xbox ? 52 : 40
+                  return ZStack {
+                      Circle().fill(Color.black.opacity(0.45))
+                      Circle().stroke(color.opacity(xbox ? 0.35 : 0.7), lineWidth: xbox ? 6 : 2)
+                      ZStack {
+                          plate(Circle(), 66, 66)
+                          Circle()
+                              .stroke(color.opacity(down ? 1 : 0.6), style: StrokeStyle(lineWidth: 3 * s, dash: dash))
+                              .frame(width: ring * s, height: ring * s)
+                      }
+                      .offset(x: k.x * 34 * s, y: k.y * 34 * s)
+                  }
+                  .frame(width: 130 * s, height: 130 * s)
+                  .contentShape(Circle())
+              }
+          }
+          EOF
           cat > Sources/Model.swift <<'EOF'
           import SwiftUI
           import UIKit
@@ -243,43 +335,51 @@ workflows:
           struct PadItem: Codable, Identifiable {
               var id: String
               var x, y: Double
-              var scale = 1.0
-              var opacity = 0.9
+              var scale: Double
+              var opacity = 1.0
               var color: String
               var hidden = false
               var isStick: Bool { id == "LS" || id == "RS" }
-              var isPill: Bool { ["LB","RB","LT","RT","BACK","START"].contains(id) }
           }
 
           enum Style: String, CaseIterable {
               case xbox = "Xbox", ps = "PlayStation"
 
-              func label(_ id: String) -> String {
-                  let arrows = ["UP":"▲","DOWN":"▼","LEFT":"◀","RIGHT":"▶"]
-                  let sony = ["A":"✕","B":"○","X":"□","Y":"△","LB":"L1","RB":"R1","LT":"L2","RT":"R2","BACK":"SHARE","START":"OPTIONS"]
-                  return arrows[id] ?? (self == .ps ? sony[id] : nil) ?? id
-              }
-
-              var defaults: [PadItem] {
-                  let c = self == .xbox ? ["#2ECC71","#E74C3C","#3498DB","#F1C40F"]
-                                        : ["#6FA8FF","#FF6B6B","#E58BD0","#40D6A0"]
-                  let spots: [(String, Double, Double)] = [
-                      ("A",0.85,0.72),("B",0.92,0.56),("X",0.78,0.56),("Y",0.85,0.40),
-                      ("LS",0.13,0.45),("RS",0.66,0.74),
-                      ("UP",0.28,0.63),("DOWN",0.28,0.89),("LEFT",0.22,0.76),("RIGHT",0.34,0.76),
-                      ("LT",0.07,0.11),("LB",0.20,0.11),("RB",0.80,0.11),("RT",0.93,0.11),
-                      ("BACK",0.42,0.32),("START",0.58,0.32)]
-                  return spots.enumerated().map { i, s in
-                      PadItem(id: s.0, x: s.1, y: s.2, color: i < 4 ? c[i] : "#8E8E93")
+              func defaults(_ size: CGSize) -> [PadItem] {
+                  let w = max(Double(size.width), 1), h = max(Double(size.height), 1)
+                  let k = min(max(min(w / 844, h / 390), 0.85), 1.45)
+                  let xb = self == .xbox
+                  var out: [PadItem] = []
+                  func add(_ id: String, _ x: Double, _ y: Double, _ dx: Double = 0, _ dy: Double = 0, _ color: String? = nil) {
+                      out.append(PadItem(id: id, x: x + dx * k / w, y: y + dy * k / h, scale: k,
+                                         color: color ?? (xb ? "#C9CFDA" : "#8FAAFF")))
                   }
+                  let f = xb ? ["#3DDC68","#FF4D4D","#3EA6FF","#FFC928"] : ["#7FB2FF","#FF6B7A","#F08ACB","#4FE0B0"]
+                  let fx = xb ? 0.86 : 0.87
+                  add("A", fx, 0.48, 0, 50, f[0]); add("B", fx, 0.48, 50, 0, f[1])
+                  add("X", fx, 0.48, -50, 0, f[2]); add("Y", fx, 0.48, 0, -50, f[3])
+                  let px = xb ? 0.30 : 0.13, py = xb ? 0.77 : 0.48
+                  add("UP", px, py, 0, -42); add("DOWN", px, py, 0, 42)
+                  add("LEFT", px, py, -42, 0); add("RIGHT", px, py, 42, 0)
+                  add("LS", xb ? 0.14 : 0.33, xb ? 0.48 : 0.76)
+                  add("RS", xb ? 0.68 : 0.67, xb ? 0.77 : 0.76)
+                  add("LT", 0.09, 0.09); add("LB", 0.12, 0.24)
+                  add("RT", 0.91, 0.09); add("RB", 0.88, 0.24)
+                  if xb {
+                      add("GUIDE", 0.5, 0.21); add("BACK", 0.43, 0.42); add("START", 0.57, 0.42)
+                  } else {
+                      add("BACK", 0.32, 0.18); add("START", 0.68, 0.18)
+                      add("TOUCH", 0.5, 0.30); add("GUIDE", 0.5, 0.62)
+                  }
+                  return out
               }
 
               private var url: URL {
                   FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                      .appendingPathComponent("\(rawValue).json")
+                      .appendingPathComponent("\(rawValue)-v3.json")
               }
-              func load() -> [PadItem] {
-                  (try? JSONDecoder().decode([PadItem].self, from: Data(contentsOf: url))) ?? defaults
+              func load(_ size: CGSize) -> [PadItem] {
+                  (try? JSONDecoder().decode([PadItem].self, from: Data(contentsOf: url))) ?? defaults(size)
               }
               func save(_ items: [PadItem]) {
                   try? JSONEncoder().encode(items).write(to: url, options: .atomic)
@@ -303,26 +403,50 @@ workflows:
           EOF
           cat > Sources/Pad.swift <<'EOF'
           import SwiftUI
-          import Network
+          import CoreBluetooth
 
-          final class Pad: ObservableObject {
+          private let serviceID = CBUUID(string: "7A1E0001-4B2C-4F6E-9C1D-2A5B8E3F9D10")
+          private let stateID = CBUUID(string: "7A1E0002-4B2C-4F6E-9C1D-2A5B8E3F9D10")
+          private let order = ["A","B","X","Y","LB","RB","LT","RT","BACK","START","UP","DOWN","LEFT","RIGHT","GUIDE","TOUCH"]
+
+          final class Pad: NSObject, ObservableObject, CBPeripheralManagerDelegate {
+              @Published var status = "Starting Bluetooth"
+              private var manager: CBPeripheralManager!
+              private var characteristic: CBMutableCharacteristic?
               private var buttons = Set<String>()
               private var sticks: [String: CGPoint] = [:]
-              private var connection: NWConnection?
               private var timer: Timer?
 
-              func connect(_ host: String) {
-                  connection?.cancel()
-                  connection = nil
-                  let ip = host.trimmingCharacters(in: .whitespaces)
-                  guard !ip.isEmpty else { return }
-                  connection = NWConnection(host: NWEndpoint.Host(ip), port: 5005, using: .udp)
-                  connection?.start(queue: .global(qos: .userInteractive))
-                  timer?.invalidate()
-                  let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.send() }
+              override init() {
+                  super.init()
+                  manager = CBPeripheralManager(delegate: self, queue: .main)
+                  let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.send() }
                   RunLoop.main.add(t, forMode: .common)
                   timer = t
               }
+
+              func peripheralManagerDidUpdateState(_ p: CBPeripheralManager) {
+                  guard p.state == .poweredOn else { status = "Turn on Bluetooth"; return }
+                  let c = CBMutableCharacteristic(type: stateID, properties: [.notify], value: nil, permissions: [.readable])
+                  let s = CBMutableService(type: serviceID, primary: true)
+                  s.characteristics = [c]
+                  characteristic = c
+                  p.removeAllServices()
+                  p.add(s)
+                  p.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [serviceID],
+                                      CBAdvertisementDataLocalNameKey: "GamePadHUD"])
+                  status = "Waiting for PC"
+              }
+              func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
+                  p.setDesiredConnectionLatency(.low, for: central)
+                  status = "PC connected"
+                  send()
+              }
+              func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
+                  status = "Waiting for PC"
+              }
+              func peripheralManagerIsReady(toUpdateSubscribers p: CBPeripheralManager) { send() }
+
               func set(_ id: String, down: Bool) {
                   if down { buttons.insert(id) } else { buttons.remove(id) }
                   send()
@@ -331,11 +455,13 @@ workflows:
               func releaseAll() { buttons = []; sticks = [:]; send() }
 
               private func send() {
+                  guard let c = characteristic else { return }
+                  var mask: UInt16 = 0
+                  for (i, id) in order.enumerated() where buttons.contains(id) { mask |= 1 << UInt16(i) }
                   let l = sticks["LS"] ?? .zero, r = sticks["RS"] ?? .zero
-                  let state: [String: Any] = ["b": Array(buttons),
-                      "lx": Double(l.x), "ly": Double(l.y), "rx": Double(r.x), "ry": Double(r.y)]
-                  guard let data = try? JSONSerialization.data(withJSONObject: state) else { return }
-                  connection?.send(content: data, completion: .idempotent)
+                  func byte(_ v: CGFloat) -> UInt8 { UInt8(bitPattern: Int8((max(-1, min(1, v)) * 127).rounded())) }
+                  let data = Data([UInt8(mask & 255), UInt8(mask >> 8), byte(l.x), byte(l.y), byte(r.x), byte(r.y)])
+                  _ = manager.updateValue(data, for: c, onSubscribedCentrals: nil)
               }
           }
           EOF
