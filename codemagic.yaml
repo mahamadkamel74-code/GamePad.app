@@ -6,15 +6,364 @@ workflows:
     environment:
       xcode: latest
     scripts:
+      - name: Create project files
+        script: |
+          rm -rf Sources
+          mkdir -p Sources
+          cat > project.yml <<'EOF'
+          name: GamePadHUD
+          options:
+            deploymentTarget:
+              iOS: "16.0"
+          targets:
+            GamePadHUD:
+              type: application
+              platform: iOS
+              sources: [Sources]
+              scheme: {}
+              info:
+                path: Info.plist
+                properties:
+                  CFBundleShortVersionString: "1.0"
+                  CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+                  UILaunchScreen: {}
+                  UIRequiresFullScreen: true
+                  UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+                  NSLocalNetworkUsageDescription: Sends controller input to your PC.
+                  ITSAppUsesNonExemptEncryption: false
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.yourname.gamepadhud
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  CURRENT_PROJECT_VERSION: 1
+                  TARGETED_DEVICE_FAMILY: "1,2"
+          EOF
+          cat > Sources/ContentView.swift <<'EOF'
+          import UIKit
+          import SwiftUI
+
+          struct ContentView: View {
+              @StateObject private var pad = Pad()
+              @AppStorage("style") private var style = Style.xbox
+              @AppStorage("host") private var host = ""
+              @State private var items: [PadItem] = []
+              @State private var held: [String: CGPoint] = [:]
+              @State private var editing = false
+              @State private var panelBottom = true
+              @State private var selected = "A"
+              @State private var origin: CGPoint?
+
+              var body: some View {
+                  GeometryReader { geo in
+                      ZStack {
+                          Color.clear
+                          ForEach(items.filter { editing || !$0.hidden }) { item in
+                              itemView(item)
+                                  .gesture(drag(item, geo.size))
+                                  .position(x: item.x * geo.size.width, y: item.y * geo.size.height)
+                          }
+                      }
+                      .coordinateSpace(name: "hud")
+                  }
+                  .background(backdrop.ignoresSafeArea())
+                  .overlay(alignment: editing && panelBottom ? .bottom : .top) {
+                      if editing { editor.tint(accent) } else { header }
+                  }
+                  .onAppear {
+                      items = style.load()
+                      pad.connect(host)
+                      UIApplication.shared.isIdleTimerDisabled = true
+                  }
+                  .preferredColorScheme(.dark)
+              }
+
+              var accent: Color { Color(hex: style == .xbox ? "#22C55E" : "#3B82F6") }
+
+              var backdrop: some View {
+                  ZStack {
+                      LinearGradient(colors: [Color(hex: "#0B1020"), Color(hex: "#05060A")], startPoint: .top, endPoint: .bottom)
+                      RadialGradient(colors: [accent.opacity(0.22), .clear], center: .bottomLeading, startRadius: 0, endRadius: 420)
+                      RadialGradient(colors: [accent.opacity(0.18), .clear], center: .topTrailing, startRadius: 0, endRadius: 420)
+                  }
+              }
+
+              var header: some View {
+                  HStack(spacing: 8) {
+                      Image("Logo").resizable().frame(width: 26, height: 26)
+                          .clipShape(RoundedRectangle(cornerRadius: 7))
+                      Text("GamePad HUD").font(.system(size: 13, weight: .heavy, design: .rounded))
+                      Button { pad.releaseAll(); held = [:]; editing = true } label: {
+                          Image(systemName: "slider.horizontal.3").padding(4)
+                      }
+                  }
+                  .foregroundColor(.white)
+                  .padding(.horizontal, 12).padding(.vertical, 4)
+                  .background(.ultraThinMaterial, in: Capsule())
+                  .overlay(Capsule().stroke(accent.opacity(0.6), lineWidth: 1))
+              }
+
+              @ViewBuilder func itemView(_ item: PadItem) -> some View {
+                  let s = CGFloat(item.scale)
+                  let color = Color(hex: item.color)
+                  let down = held[item.id] != nil
+                  Group {
+                      if item.isStick {
+                          let k = held[item.id] ?? .zero
+                          ZStack {
+                              Circle().fill(RadialGradient(colors: [Color.black.opacity(0.6), color.opacity(0.2)],
+                                                           center: .center, startRadius: 10 * s, endRadius: 65 * s))
+                              Circle().stroke(color.opacity(0.7), lineWidth: 2)
+                              Circle()
+                                  .fill(LinearGradient(colors: [color, color.opacity(0.45)],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+                                  .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1).padding(7 * s))
+                                  .frame(width: 62 * s, height: 62 * s)
+                                  .shadow(color: .black.opacity(0.6), radius: 6, y: 4)
+                                  .offset(x: k.x * 35 * s, y: k.y * 35 * s)
+                          }
+                          .frame(width: 130 * s, height: 130 * s)
+                          .contentShape(Circle())
+                      } else {
+                          let arrow = ["UP", "DOWN", "LEFT", "RIGHT"].contains(item.id)
+                          let flat = arrow || item.isPill
+                          let w: CGFloat = item.isPill ? 82 : (arrow ? 46 : 58)
+                          let h: CGFloat = item.isPill ? 40 : w
+                          let radius: CGFloat = flat ? 13 : w / 2
+                          let shape = RoundedRectangle(cornerRadius: radius * s, style: .continuous)
+                          let fill: [Color] = down ? [color, color.opacity(0.7)]
+                                                   : [Color.white.opacity(0.14), Color.black.opacity(0.45)]
+                          let ink: Color = (down || flat) ? .white : color
+                          let fontSize: CGFloat = item.isPill ? 13 : (arrow ? 18 : 24)
+                          Text(style.label(item.id))
+                              .font(.system(size: fontSize * s, weight: .heavy, design: .rounded))
+                              .foregroundColor(ink)
+                              .frame(width: w * s, height: h * s)
+                              .background(shape.fill(LinearGradient(colors: fill, startPoint: .top, endPoint: .bottom)))
+                              .overlay(shape.stroke(color.opacity(0.85), lineWidth: 2))
+                              .shadow(color: color.opacity(down ? 0.9 : 0.3), radius: down ? 14 : 5)
+                              .scaleEffect(down ? 0.92 : 1)
+                              .contentShape(shape)
+                      }
+                  }
+                  .opacity(item.hidden ? 0.2 : item.opacity)
+                  .overlay {
+                      if editing && selected == item.id {
+                          RoundedRectangle(cornerRadius: 10)
+                              .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                              .padding(-5)
+                      }
+                  }
+              }
+
+              func drag(_ item: PadItem, _ size: CGSize) -> some Gesture {
+                  DragGesture(minimumDistance: 0, coordinateSpace: .named("hud"))
+                      .onChanged { v in
+                          if editing {
+                              guard let i = items.firstIndex(where: { $0.id == item.id }) else { return }
+                              selected = item.id
+                              let start = origin ?? CGPoint(x: items[i].x, y: items[i].y)
+                              origin = start
+                              items[i].x = min(max(start.x + v.translation.width / size.width, 0), 1)
+                              items[i].y = min(max(start.y + v.translation.height / size.height, 0), 1)
+                              return
+                          }
+                          if held[item.id] == nil {
+                              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                              if !item.isStick { pad.set(item.id, down: true) }
+                          }
+                          var p = CGPoint.zero
+                          if item.isStick {
+                              let r = CGFloat(65 * item.scale)
+                              let dx = (v.location.x - CGFloat(item.x) * size.width) / r
+                              let dy = (v.location.y - CGFloat(item.y) * size.height) / r
+                              let len = max(1, hypot(dx, dy))
+                              p = CGPoint(x: dx / len, y: dy / len)
+                              pad.stick(item.id, CGPoint(x: p.x, y: -p.y))
+                          }
+                          held[item.id] = p
+                      }
+                      .onEnded { _ in
+                          origin = nil
+                          if editing { style.save(items); return }
+                          held[item.id] = nil
+                          if item.isStick { pad.stick(item.id, .zero) } else { pad.set(item.id, down: false) }
+                      }
+              }
+
+              var editor: some View {
+                  VStack(spacing: 6) {
+                      HStack {
+                          Picker("Style", selection: Binding(
+                              get: { style },
+                              set: { new in style.save(items); style = new; items = new.load() })) {
+                              ForEach(Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                          }
+                          .pickerStyle(.segmented)
+                          Button("⇅") { panelBottom.toggle() }
+                          Button("Reset") { items = style.defaults; style.save(items) }
+                          Button("Done") { style.save(items); pad.connect(host); editing = false }
+                              .buttonStyle(.borderedProminent)
+                      }
+                      TextField("PC IP (192.168.x.x)", text: $host)
+                          .textFieldStyle(.roundedBorder)
+                          .keyboardType(.numbersAndPunctuation)
+                      if let i = items.firstIndex(where: { $0.id == selected }) {
+                          HStack {
+                              Text(style.label(selected)).bold()
+                              ColorPicker("Color", selection: Binding(
+                                  get: { Color(hex: items[i].color) },
+                                  set: { items[i].color = $0.hex }), supportsOpacity: false).labelsHidden()
+                              Text("Size")
+                              Slider(value: $items[i].scale, in: 0.5...2)
+                              Text("Alpha")
+                              Slider(value: $items[i].opacity, in: 0.2...1)
+                              Toggle("Hide", isOn: $items[i].hidden).fixedSize()
+                          }
+                          .font(.caption)
+                      }
+                  }
+                  .padding(8)
+                  .frame(maxWidth: 520)
+                  .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+              }
+          }
+          EOF
+          cat > Sources/GamePadHUDApp.swift <<'EOF'
+          import SwiftUI
+
+          @main
+          struct GamePadHUDApp: App {
+              var body: some Scene { WindowGroup { ContentView() } }
+          }
+          EOF
+          cat > Sources/Model.swift <<'EOF'
+          import SwiftUI
+          import UIKit
+
+          struct PadItem: Codable, Identifiable {
+              var id: String
+              var x, y: Double
+              var scale = 1.0
+              var opacity = 0.9
+              var color: String
+              var hidden = false
+              var isStick: Bool { id == "LS" || id == "RS" }
+              var isPill: Bool { ["LB","RB","LT","RT","BACK","START"].contains(id) }
+          }
+
+          enum Style: String, CaseIterable {
+              case xbox = "Xbox", ps = "PlayStation"
+
+              func label(_ id: String) -> String {
+                  let arrows = ["UP":"▲","DOWN":"▼","LEFT":"◀","RIGHT":"▶"]
+                  let sony = ["A":"✕","B":"○","X":"□","Y":"△","LB":"L1","RB":"R1","LT":"L2","RT":"R2","BACK":"SHARE","START":"OPTIONS"]
+                  return arrows[id] ?? (self == .ps ? sony[id] : nil) ?? id
+              }
+
+              var defaults: [PadItem] {
+                  let c = self == .xbox ? ["#2ECC71","#E74C3C","#3498DB","#F1C40F"]
+                                        : ["#6FA8FF","#FF6B6B","#E58BD0","#40D6A0"]
+                  let spots: [(String, Double, Double)] = [
+                      ("A",0.85,0.72),("B",0.92,0.56),("X",0.78,0.56),("Y",0.85,0.40),
+                      ("LS",0.13,0.45),("RS",0.66,0.74),
+                      ("UP",0.28,0.63),("DOWN",0.28,0.89),("LEFT",0.22,0.76),("RIGHT",0.34,0.76),
+                      ("LT",0.07,0.11),("LB",0.20,0.11),("RB",0.80,0.11),("RT",0.93,0.11),
+                      ("BACK",0.42,0.32),("START",0.58,0.32)]
+                  return spots.enumerated().map { i, s in
+                      PadItem(id: s.0, x: s.1, y: s.2, color: i < 4 ? c[i] : "#8E8E93")
+                  }
+              }
+
+              private var url: URL {
+                  FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                      .appendingPathComponent("\(rawValue).json")
+              }
+              func load() -> [PadItem] {
+                  (try? JSONDecoder().decode([PadItem].self, from: Data(contentsOf: url))) ?? defaults
+              }
+              func save(_ items: [PadItem]) {
+                  try? JSONEncoder().encode(items).write(to: url, options: .atomic)
+              }
+          }
+
+          extension Color {
+              init(hex: String) {
+                  let v = UInt64(hex.dropFirst(), radix: 16) ?? 0
+                  self.init(red: Double((v >> 16) & 255) / 255,
+                            green: Double((v >> 8) & 255) / 255,
+                            blue: Double(v & 255) / 255)
+              }
+              var hex: String {
+                  var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                  UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+                  func n(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+                  return String(format: "#%02X%02X%02X", n(r), n(g), n(b))
+              }
+          }
+          EOF
+          cat > Sources/Pad.swift <<'EOF'
+          import SwiftUI
+          import Network
+
+          final class Pad: ObservableObject {
+              private var buttons = Set<String>()
+              private var sticks: [String: CGPoint] = [:]
+              private var connection: NWConnection?
+              private var timer: Timer?
+
+              func connect(_ host: String) {
+                  connection?.cancel()
+                  connection = nil
+                  let ip = host.trimmingCharacters(in: .whitespaces)
+                  guard !ip.isEmpty else { return }
+                  connection = NWConnection(host: NWEndpoint.Host(ip), port: 5005, using: .udp)
+                  connection?.start(queue: .global(qos: .userInteractive))
+                  timer?.invalidate()
+                  let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.send() }
+                  RunLoop.main.add(t, forMode: .common)
+                  timer = t
+              }
+              func set(_ id: String, down: Bool) {
+                  if down { buttons.insert(id) } else { buttons.remove(id) }
+                  send()
+              }
+              func stick(_ id: String, _ p: CGPoint) { sticks[id] = p; send() }
+              func releaseAll() { buttons = []; sticks = [:]; send() }
+
+              private func send() {
+                  let l = sticks["LS"] ?? .zero, r = sticks["RS"] ?? .zero
+                  let state: [String: Any] = ["b": Array(buttons),
+                      "lx": Double(l.x), "ly": Double(l.y), "rx": Double(r.x), "ry": Double(r.y)]
+                  guard let data = try? JSONSerialization.data(withJSONObject: state) else { return }
+                  connection?.send(content: data, completion: .idempotent)
+              }
+          }
+          EOF
+          if [ -f logo.png ]; then
+            mkdir -p Sources/Assets.xcassets/AppIcon.appiconset Sources/Assets.xcassets/Logo.imageset
+            cp logo.png Sources/Assets.xcassets/AppIcon.appiconset/icon.png
+            cp logo.png Sources/Assets.xcassets/Logo.imageset/logo.png
+          cat > Sources/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
+          {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          EOF
+          cat > Sources/Assets.xcassets/Logo.imageset/Contents.json <<'EOF'
+          {"images": [{"filename": "logo.png", "idiom": "universal"}], "info": {"author": "xcode", "version": 1}}
+          EOF
+          else
+            grep -v ASSETCATALOG_COMPILER_APPICON_NAME project.yml > p.tmp && mv p.tmp project.yml
+          fi
       - name: Install XcodeGen
-        script: brew install xcodegen
+        script: |
+          brew install xcodegen
       - name: Generate Xcode project
-        script: xcodegen generate
+        script: |
+          xcodegen generate
       - name: Build without signing
         script: |
           xcodebuild -project GamePadHUD.xcodeproj -scheme GamePadHUD \
             -configuration Release -sdk iphoneos -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > build.log 2>&1 \
+            || { grep "error:" build.log | sort -u | head -30; tail -15 build.log; exit 1; }
       - name: Package IPA
         script: |
           mkdir -p Payload
